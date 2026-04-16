@@ -10,6 +10,7 @@
  * - Notification de démarrage de la caméra
  * - Curseur de regard en temps réel
  * - Intégration du compteur scientifique de mots
+ * - MODE TEST : CTRL+T active le simulateur de regard (test sans caméra)
  */
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
@@ -22,6 +23,8 @@ import { GazeCursor }        from './GazeCursor';
 import { CameraNotification } from './CameraNotification';
 import { EventBus }            from '../../core/event-bus/EventBus';
 import { ScientificWordCounter, calculateReadingMetrics } from '../../core/eye-tracking/ScientificWordCounter';
+import { GazeSimulator } from '../../core/eye-tracking/GazeSimulator';
+import { eyeTrackerDebugger } from '../../core/eye-tracking/EyeTrackerDebugger';
 import type { StudentProfile, TeacherText, AdaptationParams, GazeMetrics } from '../../shared/types';
 
 
@@ -349,6 +352,19 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
   const paragraphs = text.content.split(/\n\n+/).filter(p => p.trim().length > 0);
   const totalWords = text.content.split(/\s+/).length;
 
+  // 🧪 Initialiser le debugger au montage
+  useEffect(() => {
+    console.log('%c🧪 EYE-TRACKING DEBUGGER ACTIF', 'color: #FF6B6B; font-weight: bold; font-size: 14px');
+    console.log('%cCommandes disponibles dans la console:', 'color: #888; font-size: 12px');
+    console.log(
+      '%c  • window.__eyeTrackerDebug.status()  → État général du tracking\n' +
+      '  • window.__eyeTrackerDebug.events()  → Tous les événements reçus\n' +
+      '  • window.__eyeTrackerDebug.webgazer()→ État de WebGazer\n' +
+      '  • window.__eyeTrackerDebug.clear()   → Réinitialiser les compteurs',
+      'color: #6496C8; font-size: 11px; font-family: monospace'
+    );
+  }, []);
+
   // ── Écouter les événements de caméra ──────────────────────────────────
   useEffect(() => {
     const unsub = EventBus.on('camera:started', () => {
@@ -407,7 +423,17 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
     metricsRef.current = [];
 
     await startTracking();
-  }, [startTracking, text.content, updateForText, totalWords]);
+
+    // ✅ Initialiser le simulateur pour les tests (CTRL+T)
+    const simulator = new GazeSimulator({ sessionId });
+    // Rendre le simulateur accessible globalement pour débogage
+    if (!window.__gazeSimulator) {
+      window.__gazeSimulator = {
+        toggle: () => simulator.toggle(),
+        isActive: () => simulator.getIsActive(),
+      };
+    }
+  }, [startTracking, text.content, updateForText, totalWords, sessionId]);
 
   const goNext = useCallback(() => {
     if (activePara === paragraphs.length - 1) {
@@ -487,11 +513,8 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
 
   return (
     <div style={{ position: 'relative' }}>
-      {/* Notification de démarrage de la caméra */}
-      <CameraNotification
-        isActive={cameraActive && started}
-        hasPermission={hasPermission}
-      />
+      {/* Notification de statut caméra (loading, success, error) */}
+      <CameraNotification sessionId={sessionId} />
 
       {/* Curseur de regard */}
       <GazeCursor
@@ -499,6 +522,25 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
         sessionId={sessionId}
         targetElement={containerRef}
       />
+
+      {/* Badge MODE TEST (CTRL+T) */}
+      <div style={{
+        position: 'fixed',
+        bottom: 20,
+        right: 20,
+        padding: '8px 12px',
+        background: 'linear-gradient(135deg, #FF6B6B 0%, #FF8E72 100%)',
+        color: '#fff',
+        borderRadius: 8,
+        fontSize: '0.7rem',
+        fontWeight: 600,
+        zIndex: 9998,
+        boxShadow: '0 4px 12px rgba(255, 107, 107, 0.4)',
+        cursor: 'help',
+        title: 'CTRL+T = Mode test (simulateur de regard)',
+      }}>
+        🧪 CTRL+T = Test
+      </div>
 
       {/* Indicateur d'adaptation visuelle appliquée */}
       {started && currentParams && (

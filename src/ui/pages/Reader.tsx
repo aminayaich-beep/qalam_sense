@@ -310,6 +310,9 @@ export const Reader: React.FC<ReaderPageProps> = ({
 
     } catch (err) {
       console.error('Reader: Classification failed:', err);
+    } finally {
+      // ✅ TRÈS IMPORTANT : toujours remettre à false pour libérer l'UI
+      setIsClassifying(false);
     }
 
     // NOTE: Le compte à rebours est géré par EndScreen (5 secondes)

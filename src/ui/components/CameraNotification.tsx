@@ -1,160 +1,202 @@
 /**
  * CameraNotification.tsx
- * RÔLE : Affiche une notification quand la caméra commence à fonctionner.
- * Notification non-intrusive avec animation d'entrée/sortie.
+ * RÔLE : Affiche le statut de la caméra avec animation.
+ * États: loading (initialisation) | success (actif) | error (échoué)
  */
 
 import React, { useEffect, useState } from 'react';
+import { EventBus } from '../../core/event-bus/EventBus';
 
-interface CameraNotificationProps {
-  isActive: boolean;
-  hasPermission: boolean | null;
-  onDismiss?: () => void;
-  duration?: number; // Durée d'affichage en ms
+interface CameraStatusEvent {
+  status: 'loading' | 'success' | 'error';
+  message: string;
+  sessionId: string;
+  timestamp: number;
 }
 
-export const CameraNotification: React.FC<CameraNotificationProps> = ({
-  isActive,
-  hasPermission,
-  onDismiss,
-  duration = 4000,
-}) => {
+interface CameraNotificationProps {
+  sessionId: string;
+  onDismiss?: () => void;
+}
+
+export const CameraNotification: React.FC<CameraNotificationProps> = ({ sessionId, onDismiss }) => {
+  const [status, setStatus] = useState<'loading' | 'success' | 'error' | null>(null);
+  const [message, setMessage] = useState('');
   const [isVisible, setIsVisible] = useState(false);
-  const [isAnimating, setIsAnimating] = useState(false);
 
   useEffect(() => {
-    if (isActive && hasPermission === true) {
-      setIsVisible(true);
-      setIsAnimating(true);
+    const handleCameraStatus = (event: CameraStatusEvent) => {
+      if (event.sessionId === sessionId) {
+        setStatus(event.status);
+        setMessage(event.message);
+        setIsVisible(true);
 
-      // Animation d'entrée
-      const entranceTimer = setTimeout(() => {
-        setIsAnimating(false);
-      }, 500);
+        // Auto-dismiss après succès
+        if (event.status === 'success') {
+          const timer = setTimeout(() => {
+            setIsVisible(false);
+            onDismiss?.();
+          }, 3000);
+          return () => clearTimeout(timer);
+        }
+      }
+    };
 
-      // Auto-dismiss après la durée spécifiée
-      const dismissTimer = setTimeout(() => {
-        handleDismiss();
-      }, duration);
+    EventBus.on('camera:status', handleCameraStatus);
+    return () => EventBus.off('camera:status', handleCameraStatus);
+  }, [sessionId, onDismiss]);
 
-      return () => {
-        clearTimeout(entranceTimer);
-        clearTimeout(dismissTimer);
-      };
+  if (!isVisible || !status) return null;
+
+  const getStyles = () => {
+    switch (status) {
+      case 'loading':
+        return {
+          bg: 'linear-gradient(135deg, #3498DB 0%, #2980B9 100%)',
+          icon: '⏳',
+          iconBg: 'rgba(255, 255, 255, 0.2)',
+          text: message || 'Initialisation caméra...',
+        };
+      case 'success':
+        return {
+          bg: 'linear-gradient(135deg, #1D9E75 0%, #158C64 100%)',
+          icon: '✅',
+          iconBg: 'rgba(255, 255, 255, 0.2)',
+          text: message,
+        };
+      case 'error':
+        return {
+          bg: 'linear-gradient(135deg, #E74C3C 0%, #C0392B 100%)',
+          icon: '❌',
+          iconBg: 'rgba(255, 255, 255, 0.2)',
+          text: message,
+        };
     }
-  }, [isActive, hasPermission, duration]);
-
-  const handleDismiss = () => {
-    setIsAnimating(true);
-    setTimeout(() => {
-      setIsVisible(false);
-      setIsAnimating(false);
-      onDismiss?.();
-    }, 300);
   };
 
-  if (!isVisible || hasPermission === null || hasPermission === false) {
-    return null;
-  }
+  const styles = getStyles();
 
   return (
     <div
       style={{
         position: 'fixed',
-        top: 80,
+        top: 16,
         left: '50%',
-        transform: `translateX(-50%) translateY(${isAnimating ? '-20px' : '0'})`,
-        opacity: isAnimating ? 0 : 1,
-        transition: 'all 0.3s ease-out',
-        zIndex: 1000,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 12,
-        padding: '12px 20px',
-        background: 'linear-gradient(135deg, #1D9E75 0%, #158C64 100%)',
-        borderRadius: 12,
-        boxShadow: '0 8px 32px rgba(29, 158, 117, 0.4)',
-        color: '#fff',
-        fontSize: '0.9rem',
-        fontWeight: 500,
-        maxWidth: 400,
+        transform: 'translateX(-50%)',
+        zIndex: 9999,
+        animation: 'slideDown 0.4s ease-out',
       }}
     >
-      {/* Icône caméra */}
-      <div style={{
-        width: 36,
-        height: 36,
-        borderRadius: '50%',
-        background: 'rgba(255, 255, 255, 0.2)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: 0,
-      }}>
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M23 7l-7 5 7 5V7z" />
-          <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-        </svg>
-      </div>
-
-      {/* Contenu */}
-      <div style={{ flex: 1 }}>
-        <div style={{ fontWeight: 600, marginBottom: 2 }}>
-          Caméra active
-        </div>
-        <div style={{ fontSize: '0.8rem', opacity: 0.9 }}>
-          Le suivi de lecture est en cours
-        </div>
-      </div>
-
-      {/* Indicateur de live */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 6,
-      }}>
-        <div style={{
-          width: 8,
-          height: 8,
-          borderRadius: '50%',
-          background: '#ff4757',
-          animation: 'pulse 1.5s infinite',
-        }} />
-        <span style={{ fontSize: '0.75rem', opacity: 0.9 }}>LIVE</span>
-      </div>
-
-      {/* Bouton fermer */}
-      <button
-        onClick={handleDismiss}
+      <div
         style={{
-          background: 'rgba(255, 255, 255, 0.2)',
-          border: 'none',
-          borderRadius: '50%',
-          width: 24,
-          height: 24,
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'center',
-          cursor: 'pointer',
+          gap: 12,
+          padding: '12px 20px',
+          background: styles.bg,
+          borderRadius: 10,
+          boxShadow: '0 8px 32px rgba(0, 0, 0, 0.2)',
           color: '#fff',
-          fontSize: 14,
-          transition: 'background 0.2s',
+          fontSize: '0.9rem',
+          fontWeight: 500,
+          maxWidth: 380,
+          backdropFilter: 'blur(10px)',
         }}
-        onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.3)'}
-        onMouseLeave={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.2)'}
       >
-        ✕
-      </button>
+        {/* Icône */}
+        <div
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: '50%',
+            background: styles.iconBg,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: 18,
+            flexShrink: 0,
+            animation: status === 'loading' ? 'spin 1s linear infinite' : 'none',
+          }}
+        >
+          {styles.icon}
+        </div>
 
-      {/* Animation CSS inline */}
+        {/* Texte */}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ wordBreak: 'break-word', lineHeight: 1.3 }}>
+            {styles.text}
+          </div>
+        </div>
+
+        {/* Indicateur live pour success */}
+        {status === 'success' && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            flexShrink: 0,
+          }}>
+            <div
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: '#fff',
+                animation: 'pulse 1.5s infinite',
+              }}
+            />
+            <span style={{ fontSize: '0.7rem' }}>LIVE</span>
+          </div>
+        )}
+
+        {/* Bouton fermer pour erreur */}
+        {status === 'error' && (
+          <button
+            onClick={() => setIsVisible(false)}
+            style={{
+              background: 'rgba(255, 255, 255, 0.2)',
+              border: 'none',
+              borderRadius: '50%',
+              width: 24,
+              height: 24,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              color: '#fff',
+              fontSize: 14,
+              transition: 'background 0.2s',
+              flexShrink: 0,
+            }}
+            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.3)'}
+            onMouseLeave={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.2)'}
+          >
+            ✕
+          </button>
+        )}
+      </div>
+
+      {/* Animations CSS */}
       <style>{`
+        @keyframes slideDown {
+          from {
+            opacity: 0;
+            transform: translateX(-50%) translateY(-20px);
+          }
+          to {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+          }
+        }
+        @keyframes spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
         @keyframes pulse {
-          0%, 100% { opacity: 1; transform: scale(1); }
-          50% { opacity: 0.5; transform: scale(1.2); }
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.5; }
         }
       `}</style>
     </div>
   );
 };
-
-export default CameraNotification;

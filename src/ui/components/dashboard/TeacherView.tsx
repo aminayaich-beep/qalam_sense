@@ -324,6 +324,10 @@ export const TeacherView: FC<TeacherViewProps> = ({
     }
   }, [activeTab]);
 
+  /**
+   * Charge les détails d'un étudiant avec timeout et gestion d'erreur robuste
+   * Timeout: 10 secondes max
+   */
   const loadStudentDetail = async (studentId: string) => {
     // État de chargement immédiat
     setSelectedStudentDetail({
@@ -335,6 +339,10 @@ export const TeacherView: FC<TeacherViewProps> = ({
     });
     setActiveTab('student-detail');
 
+    // AbortController pour pouvoir annuler les requêtes longues
+    const abortController = new AbortController();
+    const timeoutId = setTimeout(() => abortController.abort(), 10000); // 10 secondes
+
     try {
       const encryptor = new Encryptor();
       // 🔐 Utiliser FIXED_SALT (pas aléatoire) pour cohérence déchiffrement
@@ -345,11 +353,20 @@ export const TeacherView: FC<TeacherViewProps> = ({
       const profileRepo = new ProfileRepository(db);
       const sessionRepo = new SessionRepository(db);
 
-      const [profile, stats, sessions] = await Promise.all([
-        profileRepo.findById(studentId),
-        sessionRepo.getStats(studentId),
-        sessionRepo.findByStudent(studentId),
-      ]);
+      // ⏱️ Wrapper pour ajouter un timeout à chaque opération
+      const withTimeout = <T,>(promise: Promise<T>, ms: number = 5000): Promise<T> => {
+        return Promise.race([
+          promise,
+          new Promise<T>((_, reject) =>
+            setTimeout(() => reject(new Error('Opération expirée (timeout)')), ms)
+          ),
+        ]);
+      };
+
+      // Récupérer les données avec timeouts individuels (plus robuste)
+      const profile = await withTimeout(profileRepo.findById(studentId), 5000);
+      const stats = await withTimeout(sessionRepo.getStats(studentId), 5000);
+      const sessions = await withTimeout(sessionRepo.findByStudent(studentId), 5000);
 
       // Si le profil n'existe pas dans la DB chiffrée, chercher dans localStorage
       if (!profile) {
@@ -361,41 +378,41 @@ export const TeacherView: FC<TeacherViewProps> = ({
             if (foundProfile) {
               setSelectedStudentDetail({
                 profile: foundProfile,
-                stats,
-                sessions: sessions.sort((a, b) =>
+                stats: stats || { totalSessions: 0, avgDifficulty: 0, totalWordsRead: 0, mostCommonLanguage: 'fr' },
+                sessions: sessions?.sort((a, b) =>
                   new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-                ),
+                ) ?? [],
                 loading: false,
                 notFound: false,
               });
+              clearTimeout(timeoutId);
               return;
             }
           } catch (e) {
             console.warn('Erreur lecture profiles localStorage:', e);
           }
         }
+
         // Élève non trouvé
-        setSelectedStudentDetail({
-          profile: null,
-          stats: null,
-          sessions: [],
-          loading: false,
-          notFound: true,
-        });
-        return;
+        throw new Error('Profil étudiant non trouvé');
       }
 
       setSelectedStudentDetail({
         profile,
-        stats,
-        sessions: sessions.sort((a, b) =>
+        stats: stats || { totalSessions: 0, avgDifficulty: 0, totalWordsRead: 0, mostCommonLanguage: 'fr' },
+        sessions: sessions?.sort((a, b) =>
           new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-        ),
+        ) ?? [],
         loading: false,
         notFound: false,
       });
     } catch (err) {
+      clearTimeout(timeoutId);
+      const errorMsg = err instanceof Error ? err.message : 'Erreur inconnue';
+      const isTimeout = errorMsg.includes('timeout') || errorMsg.includes('expirée');
+
       console.error('Erreur chargement élève:', err);
+
       setSelectedStudentDetail({
         profile: null,
         stats: null,
@@ -403,6 +420,16 @@ export const TeacherView: FC<TeacherViewProps> = ({
         loading: false,
         notFound: true,
       });
+
+      // Afficher une notification d'erreur à l'utilisateur
+      if (isTimeout) {
+        console.warn('⏱️ Timeout lors du chargement des données. Vérifie ta connexion.');
+      } else {
+        console.warn('Erreur lors du chargement des données:', errorMsg);
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      abortController.abort();
     }
   };
 

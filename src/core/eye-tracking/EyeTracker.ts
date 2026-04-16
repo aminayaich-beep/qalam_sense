@@ -77,73 +77,172 @@ export class EyeTracker {
    */
   private async requestCameraPermission(): Promise<boolean> {
     try {
+      logger.info('EyeTracker', 'Demande de permission caméra...');
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       // Permission accordée — on libère immédiatement le stream
       // (WebGazer va le reprendre lui-même via begin())
       stream.getTracks().forEach(track => track.stop());
-      logger.info('EyeTracker', 'Permission caméra accordée');
+      logger.info('EyeTracker', '✅ Permission caméra accordée — flux libéré pour WebGazer');
+      
+      // Émettre événement de succès
+      EventBus.emit('camera:status', {
+        status: 'success',
+        message: 'Caméra activée avec succès',
+        sessionId: this.sessionId,
+        timestamp: Date.now(),
+      }, this.sessionId);
+      
       return true;
     } catch (err) {
       const error = err as DOMException;
+      let errorMessage = 'Erreur caméra inconnue';
+      let errorDetails: Record<string, unknown> = {};
+      
       if (error.name === 'NotAllowedError') {
-        logger.warn('EyeTracker', 'Permission caméra refusée par l\'utilisateur');
+        errorMessage = '❌ Permission caméra refusée par l\'utilisateur (NotAllowedError)';
+        errorDetails = { type: 'USER_DENIED' };
+        logger.warn('EyeTracker', errorMessage);
       } else if (error.name === 'NotFoundError') {
-        logger.warn('EyeTracker', 'Aucune caméra détectée sur cet appareil');
+        errorMessage = '❌ Aucune caméra détectée sur cet appareil (NotFoundError)';
+        errorDetails = { type: 'NO_CAMERA_FOUND' };
+        logger.warn('EyeTracker', errorMessage);
+      } else if (error.name === 'SecurityError') {
+        errorMessage = '❌ Erreur de sécurité — HTTPS requis pour accéder à la caméra (SecurityError)';
+        errorDetails = { type: 'SECURITY_ERROR' };
+        logger.warn('EyeTracker', errorMessage);
+      } else if (error.name === 'AbortError') {
+        errorMessage = '❌ Permission caméra annulée (AbortError)';
+        errorDetails = { type: 'USER_ABORT' };
+        logger.warn('EyeTracker', errorMessage);
+      } else if (error.name === 'TypeError') {
+        errorMessage = '❌ Erreur: mediaDevices non supporté (TypeError)';
+        errorDetails = { type: 'NOT_SUPPORTED' };
+        logger.error('EyeTracker', errorMessage);
       } else {
-        logger.error('EyeTracker', 'Erreur permission caméra', { error: error.message });
+        errorMessage = `❌ Erreur caméra: ${error.name || 'inconnue'} — ${error.message || '(pas de détail)'}`;
+        errorDetails = { 
+          name: error.name,
+          message: error.message,
+          code: (error as any).code,
+        };
+        logger.error('EyeTracker', 'Erreur permission caméra détaillée', errorDetails);
       }
+      
+      // Émettre événement d'erreur
+      EventBus.emit('camera:status', {
+        status: 'error',
+        message: errorMessage,
+        sessionId: this.sessionId,
+        timestamp: Date.now(),
+      }, this.sessionId);
+      
       return false;
     }
   }
 
   /**
    * Démarre le tracking oculaire.
-   * 1. Attend WebGazer
+   * 1. Attends WebGazer
    * 2. Demande la permission caméra (dialogue navigateur)
    * 3. Lance WebGazer
    * 4. Émet l'événement camera:started pour la notification
    * Si l'élève refuse, le système fonctionne avec des règles statiques.
    */
   async start(): Promise<boolean> {
-    if (this.isRunning) return true;
+    if (this.isRunning) {
+      logger.info('EyeTracker', 'Tracking déjà actif');
+      return true;
+    }
+
+    // Émettre signal de chargement
+    EventBus.emit('camera:status', {
+      status: 'loading',
+      message: 'Initialisation caméra en cours...',
+      sessionId: this.sessionId,
+      timestamp: Date.now(),
+    }, this.sessionId);
 
     // Étape 1 : WebGazer chargé ?
+    logger.debug('EyeTracker', 'Étape 1: Attente de WebGazer...');
     const webgazerReady = await this.waitForWebGazer();
-    if (!webgazerReady) return false;
+    if (!webgazerReady) {
+      logger.error('EyeTracker', 'WebGazer non disponible après timeout');
+      EventBus.emit('camera:status', {
+        status: 'error',
+        message: 'WebGazer non chargé — veuillez recharger la page',
+        sessionId: this.sessionId,
+        timestamp: Date.now(),
+      }, this.sessionId);
+      return false;
+    }
+    logger.debug('EyeTracker', '✅ WebGazer disponible');
 
     // Étape 2 : Demander la permission caméra explicitement
+    logger.debug('EyeTracker', 'Étape 2: Demande permission caméra...');
     const hasPermission = await this.requestCameraPermission();
-    if (!hasPermission) return false;
+    if (!hasPermission) {
+      logger.warn('EyeTracker', 'Permission caméra refusée ou non disponible');
+      return false;
+    }
 
     // Étape 3 : Lancer WebGazer
+    logger.debug('EyeTracker', 'Étape 3: Démarrage de WebGazer.begin()...');
     try {
+      let dataCount = 0;
       window.webgazer
         .showPredictionPoints(false)
         .showVideoPreview(false)
         .setGazeListener((data, timestamp) => {
           if (!data) return;
+          dataCount++;
+          
+          // DEBUG : afficher tous les 30 frames (1 sec environ)
+          if (dataCount % 30 === 0) {
+            logger.debug('EyeTracker', `📍 Gaze data reçues: ${dataCount}`, { x: data.x, y: data.y });
+          }
+          
           this.frameBuffer.push({ x: data.x, y: data.y, timestamp });
         });
 
       await window.webgazer.begin();
       this.isRunning = true;
 
+      // DEBUG : afficher nombre de frames toutes les 3 secondes
+      const debugInterval = setInterval(() => {
+        if (dataCount === 0) {
+          logger.warn('EyeTracker', '⚠️ Aucune donnée reçue de WebGazer!');
+        }
+      }, 3000);
+
       this.throttleTimer = setInterval(
         () => this.processFrameBuffer(),
         EYE_TRACKING_INTERVAL_MS
       );
 
+      logger.info('EyeTracker', '✅ Tracking démarré avec succès', { sessionId: this.sessionId });
+      
       // Émettre l'événement de démarrage de la caméra pour la notification
       EventBus.emit('camera:started', {
         sessionId: this.sessionId,
         timestamp: Date.now(),
       }, this.sessionId);
 
-      logger.info('EyeTracker', 'Tracking démarré', { sessionId: this.sessionId });
       return true;
 
     } catch (err) {
-      logger.error('EyeTracker', 'Erreur démarrage WebGazer', { error: String(err) });
+      logger.error('EyeTracker', 'Erreur démarrage WebGazer', { 
+        error: String(err),
+        errorName: (err as any).name,
+        errorMessage: (err as any).message,
+      });
+      
+      EventBus.emit('camera:status', {
+        status: 'error',
+        message: `Erreur WebGazer: ${(err as any).message || 'Erreur inconnue'}`,
+        sessionId: this.sessionId,
+        timestamp: Date.now(),
+      }, this.sessionId);
+      
       return false;
     }
   }

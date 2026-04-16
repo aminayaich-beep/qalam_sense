@@ -1,11 +1,12 @@
 /**
  * useGazeCursor.ts
  * RÔLE : Hook React qui gère le curseur de regard.
- * Écoute les événements de regard et met à jour la position du curseur.
+ * Utilise le GazeFilter avancé pour filtrer les positions avec Kalman/Exponential smoothing.
  */
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { EventBus } from '../../core/event-bus/EventBus';
+import { GazeFilter, GazeFilterFactory } from '../../core/eye-tracking/GazeFilter';
 import type { GazeMetrics } from '../../shared/types';
 
 interface GazePosition {
@@ -24,9 +25,9 @@ export function useGazeCursor(isTrackingActive: boolean, sessionId: string) {
   const [signalQuality, setSignalQuality] = useState<SignalQuality>({ level: 'poor', confidence: 0 });
   const [isVisible, setIsVisible] = useState(false);
 
-  // Buffer pour lisser les positions
-  const positionBufferRef = useRef<{ x: number; y: number; timestamp: number }[]>([]);
-  const BUFFER_SIZE = 5;
+  // Filtre avancé pour stabiliser les positions
+  const gazeFilterRef = useRef<GazeFilter | null>(null);
+  const filterInitializedRef = useRef(false);
 
   /**
    * Calcule la qualité du signal basée sur les métriques oculométriques
@@ -71,19 +72,27 @@ export function useGazeCursor(isTrackingActive: boolean, sessionId: string) {
   }, []);
 
   /**
-   * Lisse la position avec une moyenne mobile
+   * Lisse la position avec le GazeFilter avancé (Kalman + Exponential smoothing)
    */
   const smoothPosition = useCallback((newPosition: GazePosition): GazePosition => {
-    positionBufferRef.current.push(newPosition);
-    if (positionBufferRef.current.length > BUFFER_SIZE) {
-      positionBufferRef.current.shift();
+    if (!gazeFilterRef.current) {
+      gazeFilterRef.current = GazeFilterFactory.forReading();
     }
 
-    const buffer = positionBufferRef.current;
-    const avgX = buffer.reduce((sum, p) => sum + p.x, 0) / buffer.length;
-    const avgY = buffer.reduce((sum, p) => sum + p.y, 0) / buffer.length;
+    // Initialiser le filtre à la première position
+    if (!filterInitializedRef.current) {
+      gazeFilterRef.current.initialize(newPosition);
+      filterInitializedRef.current = true;
+    }
 
-    return { x: avgX, y: avgY, timestamp: newPosition.timestamp };
+    // ✅ Appliquer le filtrage avancé
+    const filtered = gazeFilterRef.current.process(newPosition);
+
+    return {
+      x: filtered.x,
+      y: filtered.y,
+      timestamp: filtered.timestamp,
+    };
   }, []);
 
   /**
@@ -98,8 +107,8 @@ export function useGazeCursor(isTrackingActive: boolean, sessionId: string) {
   /**
    * Gestionnaire d'événement pour les positions de regard
    */
-  const handlePosition = useCallback((x: number, y: number) => {
-    const newPosition = { x, y, timestamp: Date.now() };
+  const handlePosition = useCallback((x: number, y: number, timestamp: number = Date.now()) => {
+    const newPosition = { x, y, timestamp };
     const smoothedPosition = smoothPosition(newPosition);
     setPosition(smoothedPosition);
   }, [smoothPosition]);
@@ -108,6 +117,11 @@ export function useGazeCursor(isTrackingActive: boolean, sessionId: string) {
     if (!isTrackingActive) {
       setIsVisible(false);
       setPosition({ x: -100, y: -100, timestamp: 0 });
+      // Reset le filtre
+      if (gazeFilterRef.current) {
+        gazeFilterRef.current.reset();
+      }
+      filterInitializedRef.current = false;
       return;
     }
 
@@ -117,14 +131,14 @@ export function useGazeCursor(isTrackingActive: boolean, sessionId: string) {
     });
 
     // Abonnement aux positions brutes (émises par EyeTracker après anonymisation partielle)
-    const unsubPosition = EventBus.on<{ x: number; y: number }>('gaze:position', (event) => {
-      handlePosition(event.payload.x, event.payload.y);
+    const unsubPosition = EventBus.on<{ x: number; y: number; timestamp: number }>('gaze:position', (event) => {
+      handlePosition(event.payload.x, event.payload.y, event.payload.timestamp);
     });
 
     return () => {
       unsubMetrics();
       unsubPosition();
-      positionBufferRef.current = [];
+      // NE PAS reset le filtre ici - il faut garder les données pour la session
     };
   }, [isTrackingActive, handleMetrics, handlePosition]);
 

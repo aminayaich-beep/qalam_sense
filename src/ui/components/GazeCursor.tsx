@@ -12,12 +12,14 @@
 
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { EventBus } from '../../core/event-bus/EventBus';
+import { GazeFilter, GazeFilterFactory } from '../../core/eye-tracking/GazeFilter';
 import type { GazeMetrics } from '../../shared/types';
 
 interface GazeCursorProps {
   isActive: boolean;
   sessionId: string;
   targetElement?: React.RefObject<HTMLElement | null>;
+  filterMode?: 'reading' | 'fixation' | 'standard'; // Mode du filtre
 }
 
 // Types pour les événements de regard
@@ -32,27 +34,45 @@ export const GazeCursor: React.FC<GazeCursorProps> = ({
   isActive,
   sessionId,
   targetElement,
+  filterMode = 'reading',
 }) => {
   const cursorRef = useRef<HTMLDivElement>(null);
   const positionRef = useRef({ x: 0, y: 0 });
   const targetRef = useRef({ x: 0, y: 0 });
   const animationRef = useRef<number | null>(null);
   const lastPositionTime = useRef<number>(0);
+  const gazeFilterRef = useRef<GazeFilter | null>(null);
+  const filterInitializedRef = useRef(false);
 
   const [position, setPosition] = useState({ x: -100, y: -100 });
   const [signalQuality, setSignalQuality] = useState<'good' | 'medium' | 'poor'>('poor');
   const [isVisible, setIsVisible] = useState(false);
   const [hasData, setHasData] = useState(false);
 
-  // Configuration d'interpolation pour un mouvement fluide
-  const LERP_FACTOR = 0.20; // Facteur d'interpolation (0-1, plus haut = plus réactif)
+  // Initialiser le filtre de regard
+  useEffect(() => {
+    if (!isActive) {
+      if (gazeFilterRef.current) {
+        gazeFilterRef.current.reset();
+        gazeFilterRef.current = null;
+      }
+      filterInitializedRef.current = false;
+      return;
+    }
 
-  /**
-   * Interpolation linéaire pour un mouvement fluide du curseur
-   */
-  const lerp = useCallback((start: number, end: number, factor: number): number => {
-    return start + (end - start) * factor;
-  }, []);
+    // Créer le filtre selon le mode
+    if (filterMode === 'reading') {
+      gazeFilterRef.current = GazeFilterFactory.forReading();
+    } else if (filterMode === 'fixation') {
+      gazeFilterRef.current = GazeFilterFactory.forFixation();
+    } else {
+      gazeFilterRef.current = GazeFilterFactory.standard();
+    }
+
+    return () => {
+      filterInitializedRef.current = false;
+    };
+  }, [isActive, filterMode]);
 
   /**
    * Calcule la qualité du signal basée sur les métriques oculométriques
@@ -74,10 +94,11 @@ export const GazeCursor: React.FC<GazeCursorProps> = ({
   }, []);
 
   /**
-   * Animation frame pour interpolation fluide
+   * Animation frame : utilise la position filtrée directement
+   * Le filtrage Kalman/Exponential de GazeFilter gère la stabilité
    */
   useEffect(() => {
-    if (!isActive) {
+    if (!isActive || !gazeFilterRef.current) {
       if (animationRef.current) {
         cancelAnimationFrame(animationRef.current);
         animationRef.current = null;
@@ -86,15 +107,8 @@ export const GazeCursor: React.FC<GazeCursorProps> = ({
     }
 
     const animate = () => {
-      // Interpolation de la position
-      const newX = lerp(positionRef.current.x, targetRef.current.x, LERP_FACTOR);
-      const newY = lerp(positionRef.current.y, targetRef.current.y, LERP_FACTOR);
-
-      positionRef.current.x = newX;
-      positionRef.current.y = newY;
-
-      setPosition({ x: newX, y: newY });
-
+      // Utiliser la position cible filtrée directement
+      setPosition({ x: targetRef.current.x, y: targetRef.current.y });
       animationRef.current = requestAnimationFrame(animate);
     };
 
@@ -106,7 +120,7 @@ export const GazeCursor: React.FC<GazeCursorProps> = ({
         animationRef.current = null;
       }
     };
-  }, [isActive, lerp]);
+  }, [isActive]);
 
   /**
    * Abonnement aux événements de regard anonymisé
@@ -118,12 +132,21 @@ export const GazeCursor: React.FC<GazeCursorProps> = ({
       return;
     }
 
+    let positionCount = 0;
+    let metricsCount = 0;
+
     // Initialiser la position au centre de l'écran
     targetRef.current = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 
     // Écouter les métriques anonymisées
     const unsubMetrics = EventBus.on<GazeMetrics>('gaze:metrics', (event) => {
+      metricsCount++;
       const metrics = event.payload;
+
+      // DEBUG : log tous les 30 événements
+      if (metricsCount % 30 === 0) {
+        console.log('📊 GazeCursor reçoit gaze:metrics', { count: metricsCount, metrics });
+      }
 
       // Calculer la qualité du signal
       const quality = calculateSignalQuality(metrics);
@@ -137,35 +160,56 @@ export const GazeCursor: React.FC<GazeCursorProps> = ({
 
     // Écouter les positions brutes (pour le curseur)
     const unsubPosition = EventBus.on<GazePositionEvent>('gaze:position', (event) => {
-      const { x, y, confidence } = event.payload;
+      positionCount++;
+      const { x, y, confidence, timestamp } = event.payload;
+
+      // DEBUG : log tous les 30 événements
+      if (positionCount % 30 === 0) {
+        console.log('👁️ GazeCursor reçoit gaze:position', { count: positionCount, x, y, confidence });
+      }
 
       // Ignorer les positions avec confiance très faible
       if (confidence < 0.3) return;
 
-      // Ajuster les coordonnées selon l'élément cible (si spécifié)
-      let adjustedX = x;
-      let adjustedY = y;
-
-      if (targetElement?.current) {
-        const rect = targetElement.current.getBoundingClientRect();
-        adjustedX = x;
-        adjustedY = y;
+      // Initialiser le filtre à la première position
+      if (!filterInitializedRef.current && gazeFilterRef.current) {
+        gazeFilterRef.current.initialize({ x, y, timestamp });
+        filterInitializedRef.current = true;
       }
 
-      // Limiter aux dimensions de l'écran
-      adjustedX = Math.max(0, Math.min(window.innerWidth, adjustedX));
-      adjustedY = Math.max(0, Math.min(window.innerHeight, adjustedY));
+      // ✅ APPLIQUER LE FILTRE AVANCÉ (ou décommenter pour désactiver)
+      if (gazeFilterRef.current) {
+        const filtered = gazeFilterRef.current.process({ x, y, timestamp });
+        
+        // 💡 OPTION : Utiliser la position RAW si vous trouvez le filtre trop lent
+        // Décommenter la ligne ci-dessous pour tester sans lissage :
+        // const filtered = { x, y };
 
-      targetRef.current = { x: adjustedX, y: adjustedY };
-      lastPositionTime.current = Date.now();
+        // Ajuster les coordonnées selon l'élément cible (si spécifié)
+        let adjustedX = filtered.x;
+        let adjustedY = filtered.y;
+
+        if (targetElement?.current) {
+          const rect = targetElement.current.getBoundingClientRect();
+          adjustedX = filtered.x;
+          adjustedY = filtered.y;
+        }
+
+        // Limiter aux dimensions de l'écran
+        adjustedX = Math.max(0, Math.min(window.innerWidth, adjustedX));
+        adjustedY = Math.max(0, Math.min(window.innerHeight, adjustedY));
+
+        targetRef.current = { x: adjustedX, y: adjustedY };
+        lastPositionTime.current = Date.now();
+      }
     });
 
     // Timeout pour masquer le curseur si pas de données récentes
     const timeoutCheck = setInterval(() => {
-      if (Date.now() - lastPositionTime.current > 3000) {
+      if (Date.now() - lastPositionTime.current > 500) {  // ← Réduit de 1000 pour plus de réactivité
         setIsVisible(false);
       }
-    }, 1000);
+    }, 250);  // ← Check plus souvent (250ms au lieu de 500ms)
 
     return () => {
       unsubMetrics();
@@ -174,7 +218,7 @@ export const GazeCursor: React.FC<GazeCursorProps> = ({
     };
   }, [isActive, targetElement, calculateSignalQuality]);
 
-  // Styles basés sur la qualité du signal
+  // Styles basés sur la qualité du signal + mode en attente
   const getCursorStyles = (): React.CSSProperties => {
     const baseStyles: React.CSSProperties = {
       position: 'fixed',
@@ -187,8 +231,19 @@ export const GazeCursor: React.FC<GazeCursorProps> = ({
       transform: 'translate(-50%, -50%)',
       zIndex: 9999,
       transition: 'opacity 0.3s ease, transform 0.1s ease',
-      opacity: isVisible && hasData ? 1 : 0,
+      opacity: isVisible ? 1 : 0.2, // ← Toujours visible, même sans données
     };
+
+    // Mode "en attente" (pas de données)
+    if (!hasData) {
+      return {
+        ...baseStyles,
+        background: 'radial-gradient(circle, rgba(100, 150, 200, 0.8) 0%, rgba(100, 150, 200, 0.3) 70%, transparent 100%)',
+        boxShadow: '0 0 20px rgba(100, 150, 200, 0.5), inset 0 0 8px rgba(255,255,255, 0.2)',
+        border: '2px solid #6496C8',
+        opacity: 0.8,
+      };
+    }
 
     switch (signalQuality) {
       case 'good':
@@ -253,6 +308,23 @@ export const GazeCursor: React.FC<GazeCursorProps> = ({
           height: 20,
           background: 'rgba(255,255,255,0.5)',
         }} />
+        
+        {/* Indicateur "En attente" */}
+        {!hasData && (
+          <div style={{
+            position: 'absolute',
+            top: '-20px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            fontSize: '10px',
+            fontWeight: 'bold',
+            color: '#6496C8',
+            whiteSpace: 'nowrap',
+            animation: 'pulse 1.5s infinite',
+          }}>
+            ⏳
+          </div>
+        )}
       </div>
 
       {/* Indicateur de qualité - PLUS VISIBLE */}
